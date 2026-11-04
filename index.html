@@ -632,7 +632,8 @@ function createDemoApi() {
     { id: 2, name: 'ФОП Коваль', sender_id: '4', store_id: 21, single_tax: 1730, esv: 1902, military: 865, other: 0, year_limit: 6900000, income_before: 1200000, active: true, sort: 1 },
   ];
   settings.wfp_fop = 1;
-  const tables = { statuses, stores, managers, expenses, rules, people, payouts, sync_log: syncLog, fops };
+  const fx_rates = [{ id: 1, date: '2026-09-01', usd: 41.5, created_by: 'demo@shop.ua' }];
+  const tables = { statuses, stores, managers, expenses, rules, people, payouts, sync_log: syncLog, fops, fx_rates };
   const clone = (x) => JSON.parse(JSON.stringify(x));
   return {
     mode: 'demo',
@@ -764,7 +765,7 @@ const LOGO = `<svg class="logo-mark" viewBox="0 0 34 34" aria-hidden="true"><rec
 function createLiveApi() {
   const sb = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
   const chk = ({ data, error }) => { if (error) throw new Error(error.message || String(error)); return data; };
-  const ORDER = { people: ['sort', true], payouts: ['date', false], expenses: ['date', false], statuses: ['sort', true], stores: ['sort', true], managers: ['id', true], rules: ['id', true], sync_log: ['id', false], fops: ['sort', true] };
+  const ORDER = { people: ['sort', true], payouts: ['date', false], expenses: ['date', false], statuses: ['sort', true], stores: ['sort', true], managers: ['id', true], rules: ['id', true], sync_log: ['id', false], fops: ['sort', true], fx_rates: ['date', true] };
   return {
     mode: 'live',
     async session() { const { data } = await sb.auth.getSession(); return data.session ? { email: data.session.user.email } : null; },
@@ -931,7 +932,8 @@ S.group = autoGroup(S.from, S.to);
 
 // ---------------------------------------------------------------- завантаження
 async function loadRefs() {
-  const [settings, statuses, managers, rules, stores, people, fops] = await Promise.all([api.settings(), api.list('statuses'), api.list('managers'), api.list('rules'), api.list('stores'), api.list('people').catch(() => []), api.list('fops').catch(() => [])]);
+  const [settings, statuses, managers, rules, stores, people, fops, fx] = await Promise.all([api.settings(), api.list('statuses'), api.list('managers'), api.list('rules'), api.list('stores'), api.list('people').catch(() => []), api.list('fops').catch(() => []), api.list('fx_rates').catch(() => [])]);
+  S.fx = (fx || []).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
   S.settings = settings; S.statuses = statuses; S.managers = managers; S.rules = rules; S.stores = stores; S.people = people || []; S.fops = fops || [];
   if (S.store != null && !activeStores().some((x) => x.id === S.store)) { S.store = null; store.set('store', null); }
 }
@@ -1501,7 +1503,7 @@ function openAdCell(btn, day, D) {
         const id = inp.dataset.eid ? N(inp.dataset.eid) : null;
         const storeId = inp.dataset.ap === '' ? null : N(inp.dataset.ap);
         if (!Number.isFinite(v) || v <= 0) { if (id) await api.remove('expenses', id); continue; }
-        const row = { date: day, date_to: null, category: 'Реклама', channel: chv, amount: v, currency: curv, rate: rateFor(curv), comment: QUICK, store_id: storeId };
+        const row = { date: day, date_to: null, category: 'Реклама', channel: chv, amount: v, currency: curv, rate: rateFor(curv, day), comment: QUICK, store_id: storeId };
         if (id) await api.update('expenses', id, row); else await api.insert('expenses', row);
       }
       close(); S.data = null; toast('Рекламу збережено'); render();
@@ -1673,12 +1675,19 @@ function bindExpTable(list) {
     f.dataset.id = e.id; $('#expSubmit').textContent = 'Зберегти зміни'; $('#expCancel').hidden = false; toggleChan(); f.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }));
 }
-function rateFor(cur) { return cur === 'USD' ? N(S.settings.usd_rate) || 41.5 : cur === 'EUR' ? N(S.settings.eur_rate) || 45 : 1; }
+// Курс долара на дату: останній запис історії курсу, що діє на цю дату (зміна курсу діє з дня зміни, минуле не чіпає)
+function usdOn(date) {
+  const list = S.fx || []; const d = String(date || ymd(new Date())).slice(0, 10);
+  let r = null; for (const x of list) { if (String(x.date).slice(0, 10) <= d) r = x; else break; }
+  if (!r && list.length) r = list[0];
+  return (r && N(r.usd)) || N(S.settings.usd_rate) || 41.5;
+}
+function rateFor(cur, date) { return cur === 'USD' ? usdOn(date) : cur === 'EUR' ? N(S.settings.eur_rate) || 45 : 1; }
 async function saveExpense(f, id) {
   const amount = parseFloat(String(f.amount || '').replace(/\s/g, '').replace(',', '.'));
   if (!f.date || !Number.isFinite(amount) || !f.category) { toast('Заповніть дату, категорію і суму', true); return false; }
   const row = { date: f.date, date_to: f.date_to && f.date_to > f.date ? f.date_to : null, category: f.category, channel: f.category === 'Реклама' ? (f.channel || 'Інше') : null,
-    amount, currency: f.currency || 'UAH', rate: rateFor(f.currency || 'UAH'), comment: f.comment || null,
+    amount, currency: f.currency || 'UAH', rate: rateFor(f.currency || 'UAH', f.date), comment: f.comment || null,
     store_id: f.store_id === undefined ? (S.store ?? null) : (f.store_id === '' ? null : N(f.store_id)) };
   try { if (id) await api.update('expenses', N(id), row); else await api.insert('expenses', row); toast(id ? 'Зміни збережено' : 'Витрату додано'); return true; }
   catch (e) { toast(e.message, true); return false; }
@@ -1700,7 +1709,7 @@ PAGES.expenses = async (seq) => {
   const kindL = { percent_revenue: (v) => pct(N(v) / 100, 2) + ' від виручки', fixed_monthly: (v) => uah2(N(v)) + ' на місяць', per_order: (v) => uah2(N(v)) + ' за продаж', percent_payment: (v, r) => `${pct(N(v) / 100, 2)}${N(r.value2) ? ' + ' + uah2(N(r.value2)) : ''} від оплат «${esc(r.method || '—')}»` };
   $('#page').innerHTML = `
   <div class="grid">
-    <section class="card c12"><div class="card-h"><div><h2 class="card-t">Додати витрату</h2><div class="card-s">Суму за тиждень або місяць можна внести одним записом: вкажіть «по яку дату», і вона рівномірно розподілиться по днях. Долари переводяться за курсом із налаштувань (${nf2.format(rateFor('USD'))} ₴).</div></div></div>
+    <section class="card c12"><div class="card-h"><div><h2 class="card-t">Додати витрату</h2><div class="card-s">Суму за тиждень або місяць можна внести одним записом: вкажіть «по яку дату», і вона рівномірно розподілиться по днях. Долари переводяться за курсом, що діяв на дату витрати (зараз ${nf2.format(usdOn())} ₴).</div></div></div>
       <form class="form" id="expForm">
         <label class="f">Дата<input type="date" name="date" required value="${ymd(new Date())}"></label>
         <label class="f">По яку дату<input type="date" name="date_to"></label>
@@ -1896,7 +1905,7 @@ PAGES.salary = async (seq) => {
     const amount = parseFloat(String(v.amount || '').replace(/\s/g, '').replace(',', '.'));
     if (!v.person_id || !v.date || !Number.isFinite(amount)) return toast('Вкажіть кому, дату і суму', true);
     const row = { person_id: N(v.person_id), date: v.date, date_to: v.date_to && v.date_to > v.date ? v.date_to : null, store_id: v.store_id ? N(v.store_id) : null,
-      amount, currency: v.currency || 'UAH', rate: rateFor(v.currency || 'UAH'), comment: v.comment || null };
+      amount, currency: v.currency || 'UAH', rate: rateFor(v.currency || 'UAH', v.date), comment: v.comment || null };
     try { if (pf.dataset.id) await api.update('payouts', N(pf.dataset.id), row); else await api.insert('payouts', row); S.data = null; toast('Виплату збережено'); render(); } catch (err) { toast(err.message, true); }
   });
   $('#payCancel').addEventListener('click', () => render());
@@ -2082,8 +2091,13 @@ PAGES.settings = async (seq) => {
     <section class="card c6"><div class="card-h"><div><h2 class="card-t">Основне</h2></div></div>
       <div class="form" style="grid-template-columns:1fr 1fr">
         <label class="f" style="grid-column:span 2">Назва в меню<input type="text" id="sName" value="${esc(st.store_name || '')}" placeholder="Магазин конструкторів"></label>
-        <label class="f">Курс долара, ₴<input type="text" id="sUsd" inputmode="decimal" value="${esc(st.usd_rate ?? '')}"></label>
-        <label class="f">Курс євро, ₴<input type="text" id="sEur" inputmode="decimal" value="${esc(st.eur_rate ?? '')}"></label>
+        <div class="fx-box" style="grid-column:span 2">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap"><span style="font-size:12px;color:var(--ink-2);font-weight:500">Курс долара</span><span class="muted small">діє з ${fdate(String((S.fx || []).slice(-1)[0]?.date || ymd(new Date())).slice(0, 10))}</span></div>
+          <div style="font-size:24px;font-weight:700;margin:2px 0 8px">${nf2.format(usdOn())} ₴</div>
+          <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap"><label class="f" style="flex:1;min-width:140px">Новий курс, ₴<input type="text" id="fxNew" inputmode="decimal" placeholder="напр. 43,20"></label><button class="btn" id="fxApply" type="button">Застосувати з сьогодні</button></div>
+          <div class="muted small" style="margin-top:6px">Новий курс діє з сьогоднішнього дня. Витрати за минулі дні лишаються за своїм курсом.</div>
+          ${(S.fx || []).length ? `<details style="margin-top:8px"><summary class="small" style="cursor:pointer">Історія курсу (${S.fx.length})</summary><table class="t" style="margin-top:6px"><thead><tr><th>З дати</th><th class="n">Курс</th><th>Хто змінив</th></tr></thead><tbody>${S.fx.slice().reverse().map((x) => `<tr><td>${fdate(String(x.date).slice(0, 10))}</td><td class="n">${nf2.format(N(x.usd))} ₴</td><td class="muted small">${esc(String(x.created_by || '').split('@')[0])}</td></tr>`).join('')}</tbody></table></details>` : ''}
+        </div>
         <label class="f" style="grid-column:span 2">Вартість повернення посилки, ₴ <span class="muted small">(якщо в CRM не вказано; 0 — не рахувати)</span><input type="text" id="sRefCost" inputmode="decimal" value="${esc(st.refusal_cost_default ?? '')}" placeholder="напр. 180"></label>
       </div>
       <div style="margin-top:14px;font-size:12px;color:var(--ink-2);font-weight:500">Коли рахувати гроші від продажу</div>
@@ -2139,12 +2153,23 @@ PAGES.settings = async (seq) => {
       $('#rProg i').style.width = '100%'; $('#rMsg').textContent = `Готово: оновлено ${int(n)} замовлень`; S.data = null; await loadRefs();
     } catch (e) { $('#rMsg').textContent = 'Помилка: ' + e.message; }
   });
+  $('#fxApply').addEventListener('click', async () => {
+    const v = parseFloat(String($('#fxNew').value).replace(/\s/g, '').replace(',', '.'));
+    if (!Number.isFinite(v) || v <= 0) return toast('Вкажіть курс, наприклад 43,20', true);
+    const today = ymd(new Date()); const ex = (S.fx || []).find((x) => String(x.date).slice(0, 10) === today);
+    try {
+      if (ex) await api.update('fx_rates', ex.id, { usd: v }); else await api.insert('fx_rates', { date: today, usd: v });
+      await api.setSetting('usd_rate', v); S.settings.usd_rate = v;
+      S.fx = ((await api.list('fx_rates').catch(() => null)) || S.fx).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      S.data = null; toast(`Курс ${nf2.format(v)} ₴ діє з сьогодні`); render();
+    } catch (e) { toast(e.message, true); }
+  });
   $('#sSave').addEventListener('click', async () => {
     const split = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
     const numv = (id) => { const v = parseFloat(String($(id).value).replace(',', '.')); return Number.isFinite(v) ? v : null; };
     const cats = split($('#sCats').value); if (!cats.includes('Реклама')) cats.unshift('Реклама');
     const upd = {
-      store_name: $('#sName').value.trim() || 'Магазин конструкторів', refusal_cost_default: numv('#sRefCost') || 0, usd_rate: numv('#sUsd') || 41.5, eur_rate: numv('#sEur') || 45,
+      store_name: $('#sName').value.trim() || 'Магазин конструкторів', refusal_cost_default: numv('#sRefCost') || 0,
       finance_date: $('input[name=fin]:checked')?.value || 'order', revenue_mode: $('input[name=rmode]:checked')?.value || 'confirmed', general_split: $('input[name=gsplit]:checked')?.value || 'equal', managers_in_pnl: $('#sMgr').checked,
       targets: { romi: numv('#tRomi') != null ? numv('#tRomi') / 100 : null, cpo: numv('#tCpo'), conversion: numv('#tConv') != null ? numv('#tConv') / 100 : null },
       expense_categories: cats, ad_channels: split($('#sChans').value),

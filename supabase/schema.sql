@@ -228,6 +228,19 @@ create table if not exists fops (
   created_at    timestamptz not null default now()
 );
 
+-- Історія курсу долара: кожен запис діє з дати date до наступного запису.
+-- Витрата в доларах бере курс, що діяв на її дату; зміна курсу не переписує минуле.
+create table if not exists fx_rates (
+  id         bigserial primary key,
+  date       date not null unique,
+  usd        numeric(10,4) not null,
+  created_by text default (auth.jwt() ->> 'email'),
+  created_at timestamptz not null default now()
+);
+insert into fx_rates (date, usd, created_by)
+select '2026-09-01', coalesce((select (value #>> '{}')::numeric from settings where key = 'usd_rate'), 41.5), 'початковий'
+where not exists (select 1 from fx_rates);
+
 -- =====================================================================
 -- Доступ: читати й змінювати дані можуть лише ті, хто увійшов у дашборд
 -- (користувачів створюєте в Supabase → Authentication → Users → Add user).
@@ -236,7 +249,7 @@ create table if not exists fops (
 do $$
 declare t text;
 begin
-  foreach t in array array['orders','order_items','statuses','stores','managers','expenses','rules','settings','sync_log','people','payouts','wfp_transactions','fops'] loop
+  foreach t in array array['orders','order_items','statuses','stores','managers','expenses','rules','settings','sync_log','people','payouts','wfp_transactions','fops','fx_rates'] loop
     execute format('alter table %I enable row level security', t);
     execute format('drop policy if exists "signed_in_all" on %I', t);
     execute format('create policy "signed_in_all" on %I for all to authenticated using (true) with check (true)', t);
@@ -251,7 +264,7 @@ do $$
 declare t text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach t in array array['expenses','rules','stores','statuses','managers','settings','sync_log','people','payouts','wfp_transactions','fops'] loop
+    foreach t in array array['expenses','rules','stores','statuses','managers','settings','sync_log','people','payouts','wfp_transactions','fops','fx_rates'] loop
       if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
         execute format('alter publication supabase_realtime add table public.%I', t);
       end if;
