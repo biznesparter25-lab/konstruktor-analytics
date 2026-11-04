@@ -590,3 +590,60 @@ language sql stable as $$
   from wfp_transactions
   where status = 'Approved' and upper(coalesce(tx_type,'')) <> 'REFUND' and (tx_time at time zone 'Europe/Kyiv')::date between p_from and p_to
 $$;
+
+-- =====================================================================
+-- Книга обліку доходів ФОП
+-- =====================================================================
+alter table orders add column if not exists comment text;
+alter table orders add column if not exists organization_id int;
+
+-- Як клієнт платить: wfp (WayForPay) | fop (на рахунок / за реквізитами ФОП) | cod (накладений платіж)
+create or replace function pay_kind(o orders) returns text language sql immutable as $$
+  select case when o.payment_method ilike '%wayforpay%' then 'wfp'
+              when o.payment_method ~* '(фоп|реквізит|рахун)' then 'fop'
+              else 'cod' end
+$$;
+
+-- Передоплата для накладеного платежу: «ПП 300» / «ПП-200» з коментаря, інакше різниця суми й післяплати в ТТН
+create or replace function prepay_amount(o orders) returns numeric language sql immutable as $$
+  select coalesce(
+    nullif(replace(substring(coalesce(o.comment,'') from '(?:^|[^[:alpha:]])[ПпPp][ПпPp][[:space:]_:-]*([0-9]+(?:[.,][0-9]+)?)'), ',', '.'), '')::numeric,
+    case when (o.delivery_json->>'hasPostpay') = '1' and nullif(o.delivery_json->>'postpaySum','') is not null
+              and (o.delivery_json->>'postpaySum')::numeric > 0 and (o.delivery_json->>'postpaySum')::numeric < o.payment_amount
+         then o.payment_amount - (o.delivery_json->>'postpaySum')::numeric end,
+    0)
+$$;
+
+create or replace function book_entries(p_from date, p_to date)
+returns table (day date, kind text, sender text, order_id bigint, amount numeric, sajt int, comment text, flag text)
+language sql stable as $$
+  select (w.tx_time at time zone 'Europe/Kyiv')::date, 'wfp', null::text, w.order_id, w.amount, o.sajt, o.comment,
+         case when o.comment ~* '(на карт|чек не|без чек)' then 'check' end
+  from wfp_transactions w left join orders o on o.id = w.order_id
+  where w.status = 'Approved' and upper(coalesce(w.tx_type,'')) <> 'REFUND'
+    and (w.tx_time at time zone 'Europe/Kyiv')::date between p_from and p_to
+  union all
+  select o.order_date, 'fop', o.delivery_json->>'senderId', o.id, o.payment_amount, o.sajt, o.comment,
+         case when o.comment ~* '(на карт|чек не|без чек)' then 'check' end
+  from orders o join statuses s on s.id = o.status_id
+  where pay_kind(o) = 'fop' and s.confirmed and s.category <> 'ignore' and o.order_date between p_from and p_to
+  union all
+  select o.order_date, 'prepay', o.delivery_json->>'senderId', o.id, prepay_amount(o), o.sajt, o.comment,
+         case when o.comment ~* '(на карт|чек не|без чек)' then 'check' end
+  from orders o join statuses s on s.id = o.status_id
+  where pay_kind(o) = 'cod' and s.confirmed and s.category <> 'ignore' and prepay_amount(o) > 0 and o.order_date between p_from and p_to
+  union all
+  select coalesce(o.payment_date, o.order_date), 'cod', o.delivery_json->>'senderId', o.id,
+         case when nullif(o.delivery_json->>'postpaySum','') is not null and (o.delivery_json->>'postpaySum')::numeric > 0
+              then (o.delivery_json->>'postpaySum')::numeric else o.payment_amount - prepay_amount(o) end,
+         o.sajt, o.comment, case when o.comment ~* '(на карт|чек не|без чек)' then 'check' end
+  from orders o join statuses s on s.id = o.status_id
+  where pay_kind(o) = 'cod' and s.category = 'success' and coalesce((o.delivery_json->>'hasPostpay'), '1') <> '0'
+    and coalesce(o.payment_date, o.order_date) between p_from and p_to
+$$;
+
+create or replace function fop_income(p_from date, p_to date)
+returns table (sender text, kind text, amount numeric, cnt int)
+language sql stable as $$
+  select sender, kind, sum(amount), count(*)::int from book_entries(p_from, p_to) where amount > 0 group by 1, 2
+$$;

@@ -364,6 +364,10 @@ tr.shared td b { color: var(--ink-3); }
 .taxpaid .small { color: var(--ink-2); }
 .taxpaid.on { border-color: var(--good); background: var(--good-bg); }
 
+.bk-day.open td { background: var(--surface-2); }
+.bk-item td { background: var(--surface-2); padding-top: 4px; padding-bottom: 4px; }
+.bk-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+.bk-line b { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -600,6 +604,21 @@ function createDemoApi() {
       const m = new Map(); for (const o of orders) { if (!o.ttn) continue; const k = o.sajt === 21 ? (o.id % 3 ? '2' : '4') : '3'; const x = m.get(k) || { sender: k, cnt: 0, sample_id: 0, sajt: o.sajt }; x.cnt++; x.sample_id = o.id; m.set(k, x); }
       return [...m.values()].sort((a, b) => b.cnt - a.cnt);
     },
+    book_entries({ p_from, p_to }) {
+      const out = [];
+      for (const o of orders) {
+        const k = o.sajt === 21 ? (o.id % 3 ? '2' : '4') : '3';
+        const c = cat(o);
+        if (o.payment_method === 'Оплата на картку' && o.payed_amount > 0 && inR(o.order_date, p_from, p_to)) out.push({ day: o.order_date, kind: 'wfp', sender: null, order_id: o.id, amount: o.payed_amount, sajt: o.sajt, comment: null, flag: null });
+        else if (o.id % 17 === 0 && c !== 'ignore' && inR(o.order_date, p_from, p_to)) out.push({ day: o.order_date, kind: 'fop', sender: k, order_id: o.id, amount: o.payment_amount, sajt: o.sajt, comment: o.id % 34 === 0 ? 'Оплатили мені на карту' : null, flag: o.id % 34 === 0 ? 'check' : null });
+        else if (c === 'success' && inR(o.payment_date || o.order_date, p_from, p_to)) {
+          const pp = o.id % 23 === 0 ? 300 : 0;
+          if (pp && inR(o.order_date, p_from, p_to)) out.push({ day: o.order_date, kind: 'prepay', sender: k, order_id: o.id, amount: pp, sajt: o.sajt, comment: 'ПП 300', flag: null });
+          out.push({ day: o.payment_date || o.order_date, kind: 'cod', sender: k, order_id: o.id, amount: o.payment_amount - pp, sajt: o.sajt, comment: pp ? 'ПП 300' : null, flag: null });
+        }
+      }
+      return out;
+    },
     fop_income({ p_from, p_to }) {
       const m = new Map(); let wfp = 0, wc = 0;
       for (const o of orders) {
@@ -754,6 +773,7 @@ const I = {
   dl: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   doc: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 21V5M8 7h7M8 11h7"/>',
   cols: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
   grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>',
   up: '<path d="m6 15 6-6 6 6"/>',
@@ -1024,7 +1044,7 @@ async function loadPeriod(force = false) {
 function shell() {
   const nav = [
     ['Аналітика', [['overview', 'Огляд', 'home'], ['stores', 'Магазини', 'shop'], ['days', 'По днях', 'days'], ['months', 'По місяцях', 'months'], ['products', 'Товари', 'box'], ['ads', 'Реклама', 'ads'], ['managers', 'Менеджери', 'users']]],
-    ['Облік', [['expenses', 'Витрати', 'wallet'], ['salary', 'Зарплата', 'coin'], ['fop', 'ФОП і податки', 'doc']]],
+    ['Облік', [['expenses', 'Витрати', 'wallet'], ['salary', 'Зарплата', 'coin'], ['fop', 'ФОП і податки', 'doc'], ['book', 'Книга обліку', 'book']]],
     ['Система', [['settings', 'Налаштування', 'gear']]],
   ];
   $('#app').innerHTML = `
@@ -1097,6 +1117,7 @@ const TITLES = {
   expenses: ['Витрати', 'Реклама, податки, SMS та інші витрати'],
   salary: ['Зарплата', 'Виплати власникам і команді'],
   fop: ['ФОП і податки', 'Податки кожного ФОПа й контроль річного ліміту'],
+  book: ['Книга обліку', 'Доходи ФОП по днях: WayForPay, рахунок ФОП, передоплати, накладений платіж'],
   settings: ['Налаштування', 'Синхронізація, статуси, курси валют'],
 };
 function go(p) {
@@ -1110,10 +1131,10 @@ async function render() {
   const seq = ++renderSeq;
   if (S.page !== 'days') document.querySelector('.cols-pop')?.remove();
   const [t, s] = TITLES[S.page]; $('#pageT').textContent = t;
-  const usesStore = !['settings', 'stores', 'salary', 'fop'].includes(S.page) && activeStores().length > 1;
+  const usesStore = !['settings', 'stores', 'salary', 'fop', 'book'].includes(S.page) && activeStores().length > 1;
   $('#pageS').innerHTML = esc(s) + (usesStore ? ' · ' + (S.store == null ? 'усі магазини' : storeTag(S.store)) : '');
   document.documentElement.style.setProperty('--store-accent', usesStore && S.store != null ? `var(${storeColor(S.store)})` : 'transparent');
-  const usesPeriod = !['settings', 'months', 'salary', 'fop'].includes(S.page);
+  const usesPeriod = !['settings', 'months', 'salary', 'fop', 'book'].includes(S.page);
   $('#tools').innerHTML = (usesStore ? storeTool() : '') + (usesPeriod ? periodTool() : '');
   $('#storeSeg')?.addEventListener('click', (e) => { const b = e.target.closest('[data-store]'); if (!b) return; S.store = b.dataset.store === '' ? null : N(b.dataset.store); store.set('store', S.store); S.data = null; render(); });
   $('#periodBtn')?.addEventListener('click', openPeriod);
@@ -1952,13 +1973,13 @@ PAGES.fop = async (seq) => {
   const incomeOf = (rows, f) => {
     let cod = 0, wfp = 0, cnt = 0;
     for (const r of rows || []) {
-      if (r.kind === 'cod' && r.sender != null && f.sender_id != null && String(r.sender) === String(f.sender_id)) { cod += N(r.amount); cnt += N(r.cnt); }
+      if (r.kind !== 'wfp' && r.sender != null && f.sender_id != null && String(r.sender) === String(f.sender_id)) { cod += N(r.amount); cnt += N(r.cnt); }
       if (r.kind === 'wfp' && wfpFop === f.id) { wfp += N(r.amount); cnt += N(r.cnt); }
     }
     return { cod, wfp, total: cod + wfp, cnt };
   };
   const mapped = new Set(fops.filter((f) => f.sender_id != null && f.sender_id !== '').map((f) => String(f.sender_id)));
-  const unassigned = (inc || []).reduce((a, r) => a + ((r.kind === 'cod' && (r.sender == null || !mapped.has(String(r.sender)))) || (r.kind === 'wfp' && wfpFop == null) ? N(r.amount) : 0), 0);
+  const unassigned = (inc || []).reduce((a, r) => a + ((r.kind !== 'wfp' && (r.sender == null || !mapped.has(String(r.sender)))) || (r.kind === 'wfp' && wfpFop == null) ? N(r.amount) : 0), 0);
   const cards = fops.map((f) => {
     const mi = incomeOf(inc, f), yi = incomeOf(incY, f);
     const ytd = N(f.income_before) + yi.total;
@@ -1991,7 +2012,7 @@ PAGES.fop = async (seq) => {
       ${c.monthTax || c.paid ? `<label class="taxpaid ${c.paid ? 'on' : ''}"><input type="checkbox" data-fpay="${c.f.id}" ${c.paid ? 'checked' : ''}><span><b>Податки за ${mName} сплачено</b><br><span class="small">${c.paid ? `${uah(N(c.paid.amount_uah))} · ${fdate(c.paid.date)}${c.paid.created_by ? ' · ' + esc(c.paid.created_by.split('@')[0]) : ''}` : uah(c.monthTax)}</span></span></label>` : ''}
       <div class="stat-list">
         <div class="stat-row"><span>Дохід за місяць</span><b>${uah(c.mi.total)}</b></div>
-        ${c.mi.wfp ? `<div class="stat-row sub"><span>накладений платіж</span><b>${uah(c.mi.cod)}</b></div><div class="stat-row sub"><span>WayForPay</span><b>${uah(c.mi.wfp)}</b></div>` : ''}
+        ${c.mi.wfp ? `<div class="stat-row sub"><span>накладений, рахунок ФОП, передоплати</span><b>${uah(c.mi.cod)}</b></div><div class="stat-row sub"><span>WayForPay</span><b>${uah(c.mi.wfp)}</b></div>` : ''}
         <div class="stat-row"><span>Дохід з початку року</span><b>${uah(c.ytd)}</b></div>
       </div>
       <div style="margin-top:12px">
@@ -2065,6 +2086,59 @@ PAGES.fop = async (seq) => {
     if (!(await confirmBox('Видалити ФОП?', 'Його податки зникнуть зі звітів.'))) return;
     try { await api.remove('fops', N(b.dataset.fdel)); await loadRefs(); S.data = null; toast('Видалено'); render(); } catch (err) { toast(err.message, true); }
   }));
+};
+
+// ================================================================ КНИГА ОБЛІКУ
+const BOOK_KINDS = [['wfp', 'WayForPay'], ['fop', 'На рахунок ФОП'], ['prepay', 'Передоплати'], ['cod', 'Накладений платіж']];
+const BOOK_KIND_L = Object.fromEntries(BOOK_KINDS);
+// До якого ФОП належить надходження: WayForPay — на вибраний у «ФОП і податки», решта — на ФОП-відправника
+function bookFopOf(r) {
+  if (r.kind === 'wfp') return S.settings.wfp_fop == null ? null : N(S.settings.wfp_fop);
+  const f = (S.fops || []).find((x) => x.sender_id != null && x.sender_id !== '' && r.sender != null && String(x.sender_id) === String(r.sender));
+  return f ? f.id : null;
+}
+PAGES.book = async (seq) => {
+  const nowM = ymd(new Date()).slice(0, 7);
+  const m = S.bookMonth || nowM;
+  const fops = S.fops || [];
+  const sel = S.bookFop ?? 'all';
+  $('#tools').innerHTML = `<label class="f" style="flex-direction:row;align-items:center;gap:8px">Місяць<input type="month" id="bkM" value="${m}" max="${nowM}" style="width:170px"></label>
+    <label class="f" style="flex-direction:row;align-items:center;gap:8px">ФОП<select id="bkF" style="min-width:190px"><option value="all">Усі ФОП</option>${fops.map((f) => `<option value="${f.id}" ${String(sel) === String(f.id) ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}<option value="none" ${sel === 'none' ? 'selected' : ''}>Не розподілено</option></select></label>`;
+  $('#bkM').addEventListener('change', (e) => { S.bookMonth = e.target.value || nowM; render(); });
+  $('#bkF').addEventListener('change', (e) => { S.bookFop = e.target.value; render(); });
+  const [from, to, monthEnd] = monthRange(m);
+  const all = (await api.rpc('book_entries', { p_from: from, p_to: monthEnd })) || [];
+  if (seq !== renderSeq) return;
+  const rows = all.filter((r) => N(r.amount) > 0).map((r) => ({ ...r, day: String(r.day).slice(0, 10), amount: N(r.amount), fop: bookFopOf(r) }));
+  const list = rows.filter((r) => sel === 'all' || (sel === 'none' ? r.fop == null : String(r.fop) === String(sel)));
+  const sum = (arr, k) => arr.filter((r) => !k || r.kind === k).reduce((a, r) => a + r.amount, 0);
+  const total = sum(list);
+  const days = {};
+  for (const r of list) { const d = (days[r.day] = days[r.day] || { wfp: 0, fop: 0, prepay: 0, cod: 0, total: 0, items: [] }); d[r.kind] += r.amount; d.total += r.amount; d.items.push(r); }
+  const dayKeys = Object.keys(days).sort();
+  const unassigned = rows.filter((r) => r.fop == null);
+  const checks = list.filter((r) => r.flag === 'check');
+  const fopName = (id) => fops.find((f) => f.id === id)?.name || 'Не розподілено';
+  const title = sel === 'all' ? 'усі ФОП' : sel === 'none' ? 'не розподілено' : fopName(N(sel));
+  const itemRow = (r) => `<tr class="bk-item"><td></td><td colspan="6"><div class="bk-line"><span>#${esc(r.order_id ?? '—')}</span>${r.sajt != null ? storeTag(r.sajt) : ''}<span class="flag">${BOOK_KIND_L[r.kind]}</span><b>${uah2(r.amount)}</b>${sel === 'all' ? `<span class="muted small">${esc(fopName(r.fop))}</span>` : ''}${r.comment ? `<span class="muted small ${r.flag ? 'warn-t' : ''}">${esc(String(r.comment).slice(0, 90))}</span>` : ''}</div></td></tr>`;
+  $('#page').innerHTML = `
+  <div class="kpis">
+    <div class="kpi hero"><div class="kpi-l"><span>Дохід за ${MONTHS[+m.slice(5, 7) - 1].toLowerCase()} · ${esc(title)}</span></div><div class="kpi-v">${uah2(total)}</div><div class="kpi-s">${int(list.length)} надходжень · сума для книги обліку${to < monthEnd ? ' · місяць ще триває' : ''}</div></div>
+    ${BOOK_KINDS.map(([k, t]) => kpi(t, uah(sum(list, k)), `${int(list.filter((r) => r.kind === k).length)} надходжень`)).join('')}
+  </div>
+  ${sel === 'all' && unassigned.length ? `<div class="hint warn" style="margin-bottom:14px">Не розподілено по ФОП: <b>${uah2(sum(unassigned))}</b> (${int(unassigned.length)}). Найчастіше це заявки ще без ТТН — ФОП-відправник з'явиться після створення накладної. ${S.settings.wfp_fop == null && unassigned.some((r) => r.kind === 'wfp') ? 'Для WayForPay вкажіть ФОП у «ФОП і податки».' : ''}</div>` : ''}
+  ${checks.length ? `<div class="hint warn" style="margin-bottom:14px"><b>Перевірте ${int(checks.length)} заявк${checks.length === 1 ? 'у' : 'и'}</b>: у коментарі згадано оплату на картку або «без чека» — можливо, це не дохід ФОП.<div style="margin-top:6px">${checks.slice(0, 10).map((r) => `<div class="small">#${esc(r.order_id)} · ${fdate(r.day)} · ${uah2(r.amount)} · ${esc(String(r.comment || '').slice(0, 90))}</div>`).join('')}</div></div>` : ''}
+  <section class="card"><div class="card-h"><div><h2 class="card-t">Книга обліку по днях</h2><div class="card-s">Повні суми, які оплатив покупець. Натисніть на день, щоб побачити заявки.</div></div><button class="btn sm" id="bkCsv">${icon('dl')}Excel (CSV)</button></div>
+    <div class="tw"><table class="t" id="bkT"><thead><tr><th>Дата</th>${BOOK_KINDS.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Разом за день</th><th class="n">Наростом</th></tr></thead>
+    <tbody>${(() => { let run = 0; return dayKeys.map((d) => { const x = days[d]; run += x.total; return `<tr class="bk-day" data-day="${d}" style="cursor:pointer"><td><b>${fdate(d)}</b> <span class="muted small">${['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][P(d).getUTCDay()]}</span></td>${BOOK_KINDS.map(([k]) => `<td class="n">${x[k] ? uah2(x[k]) : '<span class="muted">—</span>'}</td>`).join('')}<td class="n col-net"><b>${uah2(x.total)}</b></td><td class="n muted">${uah2(run)}</td></tr>${x.items.sort((a, b) => a.kind.localeCompare(b.kind)).map(itemRow).join('').replace(/class="bk-item"/g, `class="bk-item" data-of="${d}" hidden`)}`; }).join(''); })() || '<tr><td colspan="7" class="empty">За цей місяць надходжень немає</td></tr>'}</tbody>
+    <tfoot><tr><td>Разом</td>${BOOK_KINDS.map(([k]) => `<td class="n">${uah2(sum(list, k))}</td>`).join('')}<td class="n col-net">${uah2(total)}</td><td></td></tr></tfoot></table></div>
+    <div class="muted small" style="margin-top:10px">WayForPay — повна сума платежу (комісія — окрема витрата), датою оплати. На рахунок ФОП — підтверджені заявки з оплатою за реквізитами, датою заявки. Передоплати — «ПП …» з коментаря заявки, датою заявки. Накладений платіж — сума післяплати, у день, коли посилку забрали.</div></section>`;
+  $('#bkT').addEventListener('click', (e) => { const tr = e.target.closest('.bk-day'); if (!tr) return; const open = tr.classList.toggle('open'); $$(`[data-of="${tr.dataset.day}"]`).forEach((x) => { x.hidden = !open; }); });
+  $('#bkCsv').addEventListener('click', () => {
+    const f2 = (v) => (Math.round(v * 100) / 100).toFixed(2).replace('.', ',');
+    downloadCsv(`knyga_${m}_${title.replace(/\s+/g, '_')}.csv`, ['Дата', ...BOOK_KINDS.map(([, t]) => t), 'Разом за день'],
+      [...dayKeys.map((d) => [fdate(d), ...BOOK_KINDS.map(([k]) => f2(days[d][k])), f2(days[d].total)]), ['Разом', ...BOOK_KINDS.map(([k]) => f2(sum(list, k))), f2(total)]]);
+  });
 };
 
 // ================================================================ НАЛАШТУВАННЯ
