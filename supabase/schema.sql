@@ -628,14 +628,20 @@ language sql stable as $$
   from orders o join statuses s on s.id = o.status_id
   where pay_kind(o) = 'fop' and s.confirmed and s.category <> 'ignore' and o.order_date between p_from and p_to
   union all
+  -- Передоплата «ПП …»; якщо передоплата + післяплата в ТТН більші за суму заявки — позначка «перевірте»
   select o.order_date, 'prepay', o.delivery_json->>'senderId', o.id, prepay_amount(o), o.sajt, o.comment,
-         case when o.comment ~* '(на карт|чек не|без чек)' then 'check' end
+         case when o.comment ~* '(на карт|чек не|без чек)' then 'check'
+              when nullif(o.delivery_json->>'postpaySum','') is not null
+                   and (o.delivery_json->>'postpaySum')::numeric + prepay_amount(o) > o.payment_amount then 'check' end
   from orders o join statuses s on s.id = o.status_id
   where pay_kind(o) = 'cod' and s.confirmed and s.category <> 'ignore' and prepay_amount(o) > 0 and o.order_date between p_from and p_to
   union all
+  -- Накладений платіж: сума післяплати з ТТН (саме її збирає НоваПей), але не більше суми заявки.
+  -- Звірено з актом НоваПей за жовтень 2026 (ФОП Семенюк): 649 559,00 ₴ — збіг до гривні.
   select coalesce(o.payment_date, o.order_date), 'cod', o.delivery_json->>'senderId', o.id,
          case when nullif(o.delivery_json->>'postpaySum','') is not null and (o.delivery_json->>'postpaySum')::numeric > 0
-              then (o.delivery_json->>'postpaySum')::numeric else o.payment_amount - prepay_amount(o) end,
+              then least((o.delivery_json->>'postpaySum')::numeric, o.payment_amount)
+              else o.payment_amount - prepay_amount(o) end,
          o.sajt, o.comment, case when o.comment ~* '(на карт|чек не|без чек)' then 'check' end
   from orders o join statuses s on s.id = o.status_id
   where pay_kind(o) = 'cod' and s.category = 'success' and coalesce((o.delivery_json->>'hasPostpay'), '1') <> '0'
