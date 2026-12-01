@@ -1345,7 +1345,7 @@ PAGES.stores = async (seq) => {
         <div class="stat-row"><span>Валовий прибуток</span><b>${uah(T.gross)} <span class="muted small">${pct(T.grossMargin, 0)}</span></b></div>
         <div class="stat-row"><span>ROMI</span><b>${T.romi == null ? '—' : `<span class="flag ${T.romi >= (tg.romi ?? 1) ? 'good' : T.romi >= 0 ? 'warn' : 'bad'}">${pct(T.romi, 0)}</span>`}</b></div>
         <div class="stat-row"><span>Ціна продажу</span><b>${uah(T.cpo)}</b></div>
-        <div class="stat-row"><span>Відмови й повернення</span><b>${int(T.fail + T.returns)} <span class="muted small">${pct(T.refuseRate, 0)}</span></b></div>
+        <div class="stat-row" title="Викуп — частка посилок, які клієнти забрали, серед закритих (продаж + відмова + повернення). Посилки в дорозі не враховуються."><span>Викуп</span><b>${T.closed ? `<span class="flag ${T.convClosed >= 0.9 ? 'good' : T.convClosed >= 0.8 ? 'warn' : 'bad'}">${pct(T.convClosed, 0)} викуп</span> <span class="muted small">відмови ${pct(T.refuseRate, 0)} · ${int(T.fail + T.returns)} шт</span>` : '<span class="muted">—</span>'}</b></div>
       </div>
       <div class="exp-h"><span>Витрати магазину</span><b>${uah(T.cogs + T.order_costs + T.return_costs + T.ads + T.other)}</b></div>
       <div class="stat-list exp-list">
