@@ -595,7 +595,9 @@ function createDemoApi() {
     wfp_list({ p_from, p_to }) {
       return orders.filter((o) => o.payment_method === 'Оплата на картку' && o.payed_amount > 0 && inR(o.order_date, p_from, p_to)).slice(-300).reverse().map((o, i) => ({
         id: 'w' + o.id, order_reference: '13894761_' + (1239000000 + o.id), tx_type: 'PURCHASE', status: 'Approved', tx_time: o.order_time.replace(' ', 'T') + '+03:00',
-        amount: o.payed_amount, fee: Math.round(o.payed_amount * 2) / 100, payment_system: ['applePay', 'card', 'googlePay'][i % 3], order_id: i % 25 === 7 ? null : o.id, matched_by: 'external_id', sajt: o.sajt, order_date: o.order_date }));
+        amount: o.payed_amount, fee: Math.round(o.payed_amount * 2) / 100, payment_system: ['applePay', 'card', 'googlePay'][i % 3], order_id: i % 25 === 7 ? null : o.id, matched_by: 'external_id', sajt: o.sajt, order_date: o.order_date,
+        order_status: statuses.find((x) => x.id === o.status_id)?.name, order_category: cat(o), order_amount: o.payment_amount }))
+        .flatMap((x, i) => (i % 40 === 5 && x.order_id ? [{ ...x, id: x.id + 'r', tx_type: 'REFUND', status: 'Refunded', fee: 0, amount: Math.round(x.amount / 2), tx_time: x.tx_time.replace('T', 'T') }, x] : [x]));
     },
     delivery_sample() {
       return orders.filter((o) => ['fail', 'return'].includes(cat(o)) && o.ttn).slice(-5).reverse().map((o) => ({ id: o.id, order_date: o.order_date, status: statuses.find((x) => x.id === o.status_id)?.name, ttn: o.ttn, sajt: o.sajt, delivery_cost: o.delivery_cost, delivery_json: { trackingNumber: o.ttn, provider: 'novaposhta', cost: o.delivery_cost, statusCode: 102 } }));
@@ -617,6 +619,7 @@ function createDemoApi() {
           out.push({ day: o.payment_date || o.order_date, kind: 'cod', sender: k, order_id: o.id, amount: o.payment_amount - pp, sajt: o.sajt, comment: pp ? 'ПП 300' : null, flag: null });
         }
       }
+      for (const w of this.wfp_list({ p_from, p_to })) if (w.tx_type === 'REFUND') out.push({ day: w.order_date, kind: 'refund', sender: null, order_id: w.order_id, amount: -w.amount, sajt: w.sajt, comment: null, flag: null });
       return out;
     },
     fop_income({ p_from, p_to }) {
@@ -1818,21 +1821,26 @@ async function renderWfp(seq) {
   if (!list.length) { $('#wfpBody').innerHTML = '<div class="empty">За цей період транзакцій немає. Натисніть «Оновити WayForPay».</div>'; return; }
   const fee = ok.reduce((a, x) => a + N(x.fee), 0), amt = ok.filter((x) => (x.tx_type || '').toUpperCase() !== 'REFUND').reduce((a, x) => a + N(x.amount), 0);
   const un = ok.filter((x) => !x.order_id);
+  const isRef = (x) => (x.tx_type || '').toUpperCase() === 'REFUND' || x.status === 'Refunded';
+  const refs = list.filter(isRef), refAmt = refs.reduce((a, x) => a + N(x.amount), 0);
+  const refSold = refs.filter((x) => x.order_category === 'success');
   const by = {}; for (const x of ok) { const k = PAYSYS[(x.payment_system || '').toLowerCase()] || x.payment_system || '—'; by[k] = by[k] || { cnt: 0, amount: 0, fee: 0 }; by[k].cnt++; by[k].amount += N(x.amount); by[k].fee += N(x.fee); }
   $('#wfpBody').innerHTML = `
-    <div class="kpis" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:12px">
+    ${refSold.length ? `<div class="hint warn" style="margin-bottom:12px"><b>Повернення по проданих заявках (${int(refSold.length)})</b>: гроші клієнту повернули, а заявка в CRM досі «${esc(refSold[0].order_status || 'Продаж')}» — виручка може бути завищена. Перевірте суму або статус заявки в CRM (часткове повернення?).<div style="margin-top:6px">${refSold.slice(0, 10).map((x) => `<div class="small">#${esc(x.order_id)} · ${fdt(x.tx_time)} · повернено ${uah2(N(x.amount))} із заявки на ${uah(N(x.order_amount))}</div>`).join('')}</div></div>` : ''}
+    <div class="kpis" style="grid-template-columns:repeat(5,minmax(0,1fr));margin-bottom:12px">
       ${kpi('Комісія за період', uah(fee), `${int(ok.length)} успішних платежів`)}
       ${kpi('Оплачено через WayForPay', uah(amt), 'сума успішних оплат')}
       ${kpi('Середня комісія', pct(div(fee, amt), 2), 'комісія / сума')}
       ${kpi('Не прив’язано', int(un.length), un.length ? 'віднімаються як загальні' : 'усі платежі знайдено в CRM')}
+      ${kpi('Повернено покупцям', refAmt ? '−' + uah(refAmt) : uah(0), refs.length ? `${int(refs.length)} повернень · мінус у «Книзі обліку»` : 'повернень не було')}
     </div>
     <div class="grid">
       <div class="c5"><table class="t"><thead><tr><th>Спосіб оплати</th><th class="n">Платежів</th><th class="n">Сума</th><th class="n">Комісія</th><th class="n">%</th></tr></thead><tbody>${Object.entries(by).sort((a, b) => b[1].fee - a[1].fee).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${int(v.cnt)}</td><td class="n">${uah(v.amount)}</td><td class="n">${uah2(Math.round(v.fee * 100) / 100)}</td><td class="n">${pct(div(v.fee, v.amount), 2)}</td></tr>`).join('')}</tbody></table></div>
       <div class="c7"><div class="tw tbl-scroll" style="max-height:320px"><table class="t"><thead><tr><th>Дата</th><th>Номер WayForPay</th><th>Заявка</th><th>Спосіб</th><th class="n">Сума</th><th class="n">Комісія</th><th>Статус</th></tr></thead><tbody>${list.slice(0, 200).map((x) => `<tr>
-        <td style="white-space:nowrap">${fdt(x.tx_time)}</td><td class="small">${esc(x.order_reference)}${(x.tx_type || '').toUpperCase() === 'REFUND' ? ' <span class="pill fail">повернення</span>' : ''}</td>
-        <td>${x.order_id ? `#${x.order_id} <span class="small">${x.sajt == null ? '' : storeTag(x.sajt)}</span>` : '<span class="flag warn">не знайдено</span>'}</td>
-        <td class="small">${esc(PAYSYS[(x.payment_system || '').toLowerCase()] || x.payment_system || '')}</td><td class="n">${uah2(N(x.amount))}</td><td class="n">${uah2(N(x.fee))}</td>
-        <td>${x.status === 'Approved' ? '<span class="pill success">успішно</span>' : `<span class="pill work">${esc(x.status || '')}</span>`}</td></tr>`).join('')}</tbody></table></div></div>
+        <td style="white-space:nowrap">${fdt(x.tx_time)}</td><td class="small">${esc(x.order_reference)}${isRef(x) ? ' <span class="pill fail">повернення</span>' : ''}</td>
+        <td>${x.order_id ? `#${x.order_id} <span class="small">${x.sajt == null ? '' : storeTag(x.sajt)}</span>${isRef(x) && x.order_status ? ` <span class="muted small">· ${esc(x.order_status)}</span>` : ''}` : '<span class="flag warn">не знайдено</span>'}</td>
+        <td class="small">${esc(PAYSYS[(x.payment_system || '').toLowerCase()] || x.payment_system || '')}</td><td class="n">${isRef(x) ? '<span class="neg">−' + uah2(N(x.amount)) + '</span>' : uah2(N(x.amount))}</td><td class="n">${uah2(N(x.fee))}</td>
+        <td>${isRef(x) ? '<span class="pill fail">повернено</span>' : x.status === 'Approved' ? '<span class="pill success">успішно</span>' : `<span class="pill work">${esc(x.status || '')}</span>`}</td></tr>`).join('')}</tbody></table></div></div>
     </div>`;
 }
 function ruleTotal(r, D) {
@@ -1984,16 +1992,17 @@ PAGES.fop = async (seq) => {
   if (seq !== renderSeq) return;
   const fops = S.fops || [];
   const wfpFop = S.settings.wfp_fop == null ? null : N(S.settings.wfp_fop);
+  const isWfpK = (r) => r.kind === 'wfp' || r.kind === 'refund';
   const incomeOf = (rows, f) => {
     let cod = 0, wfp = 0, cnt = 0;
     for (const r of rows || []) {
-      if (r.kind !== 'wfp' && r.sender != null && f.sender_id != null && String(r.sender) === String(f.sender_id)) { cod += N(r.amount); cnt += N(r.cnt); }
-      if (r.kind === 'wfp' && wfpFop === f.id) { wfp += N(r.amount); cnt += N(r.cnt); }
+      if (!isWfpK(r) && r.sender != null && f.sender_id != null && String(r.sender) === String(f.sender_id)) { cod += N(r.amount); cnt += N(r.cnt); }
+      if (isWfpK(r) && wfpFop === f.id) { wfp += N(r.amount); cnt += N(r.cnt); }
     }
     return { cod, wfp, total: cod + wfp, cnt };
   };
   const mapped = new Set(fops.filter((f) => f.sender_id != null && f.sender_id !== '').map((f) => String(f.sender_id)));
-  const unassigned = (inc || []).reduce((a, r) => a + ((r.kind !== 'wfp' && (r.sender == null || !mapped.has(String(r.sender)))) || (r.kind === 'wfp' && wfpFop == null) ? N(r.amount) : 0), 0);
+  const unassigned = (inc || []).reduce((a, r) => a + ((!isWfpK(r) && (r.sender == null || !mapped.has(String(r.sender)))) || (isWfpK(r) && wfpFop == null) ? N(r.amount) : 0), 0);
   const cards = fops.map((f) => {
     const mi = incomeOf(inc, f), yi = incomeOf(incY, f);
     const ytd = N(f.income_before) + yi.total;
@@ -2103,11 +2112,11 @@ PAGES.fop = async (seq) => {
 };
 
 // ================================================================ КНИГА ОБЛІКУ
-const BOOK_KINDS = [['wfp', 'WayForPay'], ['fop', 'На рахунок ФОП'], ['prepay', 'Передоплати'], ['cod', 'Накладений платіж']];
+const BOOK_KINDS = [['wfp', 'WayForPay'], ['fop', 'На рахунок ФОП'], ['prepay', 'Передоплати'], ['cod', 'Накладений платіж'], ['refund', 'Повернено покупцям']];
 const BOOK_KIND_L = Object.fromEntries(BOOK_KINDS);
 // До якого ФОП належить надходження: WayForPay — на вибраний у «ФОП і податки», решта — на ФОП-відправника
 function bookFopOf(r) {
-  if (r.kind === 'wfp') return S.settings.wfp_fop == null ? null : N(S.settings.wfp_fop);
+  if (r.kind === 'wfp' || r.kind === 'refund') return S.settings.wfp_fop == null ? null : N(S.settings.wfp_fop);
   const f = (S.fops || []).find((x) => x.sender_id != null && x.sender_id !== '' && r.sender != null && String(x.sender_id) === String(r.sender));
   return f ? f.id : null;
 }
@@ -2123,22 +2132,22 @@ PAGES.book = async (seq) => {
   const [from, to, monthEnd] = monthRange(m);
   const all = (await api.rpcAll('book_entries', { p_from: from, p_to: monthEnd })) || [];
   if (seq !== renderSeq) return;
-  const rows = all.filter((r) => N(r.amount) > 0).map((r) => ({ ...r, day: String(r.day).slice(0, 10), amount: N(r.amount), fop: bookFopOf(r) }));
+  const rows = all.filter((r) => N(r.amount) !== 0).map((r) => ({ ...r, day: String(r.day).slice(0, 10), amount: N(r.amount), fop: bookFopOf(r) }));
   const list = rows.filter((r) => sel === 'all' || (sel === 'none' ? r.fop == null : String(r.fop) === String(sel)));
   const sum = (arr, k) => arr.filter((r) => !k || r.kind === k).reduce((a, r) => a + r.amount, 0);
   const total = sum(list);
   const days = {};
-  for (const r of list) { const d = (days[r.day] = days[r.day] || { wfp: 0, fop: 0, prepay: 0, cod: 0, total: 0, items: [] }); d[r.kind] += r.amount; d.total += r.amount; d.items.push(r); }
+  for (const r of list) { const d = (days[r.day] = days[r.day] || { wfp: 0, fop: 0, prepay: 0, cod: 0, refund: 0, total: 0, items: [] }); d[r.kind] += r.amount; d.total += r.amount; d.items.push(r); }
   const dayKeys = Object.keys(days).sort();
   const unassigned = rows.filter((r) => r.fop == null);
   const checks = list.filter((r) => r.flag === 'check');
   const fopName = (id) => fops.find((f) => f.id === id)?.name || 'Не розподілено';
   const title = sel === 'all' ? 'усі ФОП' : sel === 'none' ? 'не розподілено' : fopName(N(sel));
-  const itemRow = (r) => `<tr class="bk-item"><td></td><td colspan="6"><div class="bk-line"><span>#${esc(r.order_id ?? '—')}</span>${r.sajt != null ? storeTag(r.sajt) : ''}<span class="flag">${BOOK_KIND_L[r.kind]}</span><b>${uah2(r.amount)}</b>${sel === 'all' ? `<span class="muted small">${esc(fopName(r.fop))}</span>` : ''}${r.comment ? `<span class="muted small ${r.flag ? 'warn-t' : ''}">${esc(String(r.comment).slice(0, 90))}</span>` : ''}</div></td></tr>`;
+  const itemRow = (r) => `<tr class="bk-item"><td></td><td colspan="${BOOK_KINDS.length + 2}"><div class="bk-line"><span>#${esc(r.order_id ?? '—')}</span>${r.sajt != null ? storeTag(r.sajt) : ''}<span class="flag">${BOOK_KIND_L[r.kind]}</span><b>${uah2(r.amount)}</b>${sel === 'all' ? `<span class="muted small">${esc(fopName(r.fop))}</span>` : ''}${r.comment ? `<span class="muted small ${r.flag ? 'warn-t' : ''}">${esc(String(r.comment).slice(0, 90))}</span>` : ''}</div></td></tr>`;
   $('#page').innerHTML = `
   <div class="kpis">
-    <div class="kpi hero"><div class="kpi-l"><span>Дохід за ${MONTHS[+m.slice(5, 7) - 1].toLowerCase()} · ${esc(title)}</span></div><div class="kpi-v">${uah2(total)}</div><div class="kpi-s">${int(list.length)} надходжень · сума для книги обліку${to < monthEnd ? ' · місяць ще триває' : ''}</div></div>
-    ${BOOK_KINDS.map(([k, t]) => kpi(t, uah(sum(list, k)), `${int(list.filter((r) => r.kind === k).length)} надходжень`)).join('')}
+    <div class="kpi hero"><div class="kpi-l"><span>Дохід за ${MONTHS[+m.slice(5, 7) - 1].toLowerCase()} · ${esc(title)}</span></div><div class="kpi-v">${uah2(total)}</div><div class="kpi-s">${int(list.filter((r) => r.amount > 0).length)} надходжень · за мінусом повернень${to < monthEnd ? ' · місяць ще триває' : ''}</div></div>
+    ${BOOK_KINDS.map(([k, t]) => kpi(t, uah(sum(list, k)), `${int(list.filter((r) => r.kind === k).length)} ${k === 'refund' ? 'повернень · віднімається' : 'надходжень'}`)).join('')}
   </div>
   ${sel === 'all' && unassigned.length ? `<div class="hint warn" style="margin-bottom:14px">Не розподілено по ФОП: <b>${uah2(sum(unassigned))}</b> (${int(unassigned.length)}). Найчастіше це заявки ще без ТТН — ФОП-відправник з'явиться після створення накладної. ${S.settings.wfp_fop == null && unassigned.some((r) => r.kind === 'wfp') ? 'Для WayForPay вкажіть ФОП у «ФОП і податки».' : ''}</div>` : ''}
   ${checks.length ? `<div class="hint warn" style="margin-bottom:14px"><b>Перевірте ${int(checks.length)} заявк${checks.length === 1 ? 'у' : 'и'}</b>: у коментарі згадано оплату на картку чи «без чека», або передоплата «ПП» не сходиться з післяплатою в ТТН (можливо, суму зараховано двічі).<div style="margin-top:6px">${checks.slice(0, 10).map((r) => `<div class="small">#${esc(r.order_id)} · ${fdate(r.day)} · ${uah2(r.amount)} · ${esc(String(r.comment || '').slice(0, 90))}</div>`).join('')}</div></div>` : ''}
@@ -2146,7 +2155,7 @@ PAGES.book = async (seq) => {
     <div class="tw"><table class="t" id="bkT"><thead><tr><th>Дата</th>${BOOK_KINDS.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Разом за день</th><th class="n">Наростом</th></tr></thead>
     <tbody>${(() => { let run = 0; return dayKeys.map((d) => { const x = days[d]; run += x.total; return `<tr class="bk-day" data-day="${d}" style="cursor:pointer"><td><b>${fdate(d)}</b> <span class="muted small">${['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][P(d).getUTCDay()]}</span></td>${BOOK_KINDS.map(([k]) => `<td class="n">${x[k] ? uah2(x[k]) : '<span class="muted">—</span>'}</td>`).join('')}<td class="n col-net"><b>${uah2(x.total)}</b></td><td class="n muted">${uah2(run)}</td></tr>${x.items.sort((a, b) => a.kind.localeCompare(b.kind)).map(itemRow).join('').replace(/class="bk-item"/g, `class="bk-item" data-of="${d}" hidden`)}`; }).join(''); })() || '<tr><td colspan="7" class="empty">За цей місяць надходжень немає</td></tr>'}</tbody>
     <tfoot><tr><td>Разом</td>${BOOK_KINDS.map(([k]) => `<td class="n">${uah2(sum(list, k))}</td>`).join('')}<td class="n col-net">${uah2(total)}</td><td></td></tr></tfoot></table></div>
-    <div class="muted small" style="margin-top:10px">WayForPay — повна сума платежу (комісія — окрема витрата), датою оплати. На рахунок ФОП — підтверджені заявки з оплатою за реквізитами, датою заявки. Передоплати — «ПП …» з коментаря заявки, датою заявки. Накладений платіж — сума післяплати, у день, коли посилку забрали.</div></section>`;
+    <div class="muted small" style="margin-top:10px">WayForPay — повна сума платежу (комісія — окрема витрата), датою оплати. На рахунок ФОП — підтверджені заявки з оплатою за реквізитами, датою заявки. Передоплати — «ПП …» з коментаря заявки, датою заявки. Накладений платіж — сума післяплати, у день, коли посилку забрали. Повернено покупцям — повернення через WayForPay зі знаком мінус, у день повернення; зменшують дохід і ліміт ФОП.</div></section>`;
   $('#bkT').addEventListener('click', (e) => { const tr = e.target.closest('.bk-day'); if (!tr) return; const open = tr.classList.toggle('open'); $$(`[data-of="${tr.dataset.day}"]`).forEach((x) => { x.hidden = !open; }); });
   $('#bkCsv').addEventListener('click', () => {
     const f2 = (v) => (Math.round(v * 100) / 100).toFixed(2).replace('.', ',');

@@ -653,10 +653,35 @@ language sql stable as $$
   from orders o join statuses s on s.id = o.status_id
   where pay_kind(o) = 'cod' and s.category = 'success' and coalesce((o.delivery_json->>'hasPostpay'), '1') <> '0'
     and coalesce(o.payment_date, o.order_date) between p_from and p_to
+  union all
+  -- Повернення покупцям через WayForPay: мінус у день повернення (на ФОП, вибраний для WayForPay)
+  select (w.tx_time at time zone 'Europe/Kyiv')::date, 'refund', null::text,
+         coalesce(w.order_id, (select p.order_id from wfp_transactions p where p.order_reference = w.order_reference and p.order_id is not null limit 1)),
+         -w.amount, o.sajt, o.comment, null::text
+  from wfp_transactions w
+  left join orders o on o.id = coalesce(w.order_id, (select p.order_id from wfp_transactions p where p.order_reference = w.order_reference and p.order_id is not null limit 1))
+  where (upper(coalesce(w.tx_type,'')) = 'REFUND' or w.status = 'Refunded') and w.amount > 0
+    and (w.tx_time at time zone 'Europe/Kyiv')::date between p_from and p_to
 $$;
 
 create or replace function fop_income(p_from date, p_to date)
 returns table (sender text, kind text, amount numeric, cnt int)
 language sql stable as $$
-  select sender, kind, sum(amount), count(*)::int from book_entries(p_from, p_to) where amount > 0 group by 1, 2
+  select sender, kind, sum(amount), count(*)::int from book_entries(p_from, p_to) where amount <> 0 group by 1, 2
+$$;
+
+-- Транзакції WayForPay для блоку у «Витратах» (дашборд читає частинами по 1000)
+drop function if exists wfp_list(date, date);
+create or replace function wfp_list(p_from date, p_to date)
+returns table (id text, order_reference text, tx_type text, status text, tx_time timestamptz, amount numeric, fee numeric, payment_system text,
+               order_id bigint, matched_by text, sajt int, order_date date, order_status text, order_category text, order_amount numeric)
+language sql stable as $$
+  select w.id, w.order_reference, w.tx_type, w.status, w.tx_time, w.amount, w.fee, w.payment_system,
+         coalesce(w.order_id, r.order_id), w.matched_by, o.sajt, o.order_date, s.name, s.category, o.payment_amount
+  from wfp_transactions w
+  left join lateral (select p.order_id from wfp_transactions p where w.order_id is null and p.order_reference = w.order_reference and p.order_id is not null limit 1) r on true
+  left join orders o on o.id = coalesce(w.order_id, r.order_id)
+  left join statuses s on s.id = o.status_id
+  where (w.tx_time at time zone 'Europe/Kyiv')::date between p_from and p_to
+  order by w.tx_time desc, w.id
 $$;
