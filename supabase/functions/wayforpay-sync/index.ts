@@ -94,6 +94,7 @@ Deno.serve(async (req) => {
     { const uniq = new Map<string, any>(); for (const r of rows) uniq.set(r.id, r); rows.length = 0; rows.push(...uniq.values()) }
 
     // ---------- прив'язка до заявок ----------
+    // 0) посилання на оплату, створене в SalesDrive: orderReference "salesdrive#<id заявки>#<n>"
     // 1) за номером Tilda: друга частина orderReference = зовнішній номер заявки SalesDrive
     const { data: existing } = await supabase.from("wfp_transactions").select("id, order_id, matched_by").in("id", rows.map((r) => r.id).slice(0, 1000))
     const known = new Map((existing || []).map((e: any) => [e.id, e]))
@@ -106,6 +107,8 @@ Deno.serve(async (req) => {
     for (const r of rows) {
       const k: any = known.get(r.id)
       if (k?.order_id) { r.order_id = k.order_id; r.matched_by = k.matched_by; continue }
+      const sd = r.order_reference.match(/^salesdrive#(\d+)#/i)
+      if (sd) { r.order_id = Number(sd[1]); r.matched_by = "salesdrive"; continue }
       const id = byExt.get(r.order_reference) || byExt.get(r.order_reference.split("_").pop() || "")
       r.order_id = id || null; r.matched_by = id ? "external_id" : null
     }
