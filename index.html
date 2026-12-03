@@ -662,6 +662,7 @@ function createDemoApi() {
     async settings() { return clone(settings); },
     async setSetting(k, v) { settings[k] = v; },
     async rpc(name, params) { return clone(R[name](params)); },
+    async rpcAll(name, params) { return clone(R[name](params)); },
     async list(table, opts = {}) {
       let rows = tables[table];
       for (const [k, v] of Object.entries(opts.eq || {})) rows = rows.filter((r) => r[k] === v);
@@ -794,15 +795,28 @@ function createLiveApi() {
     async settings() { const rows = chk(await sb.from('settings').select('key,value')); return Object.fromEntries(rows.map((r) => [r.key, r.value])); },
     async setSetting(key, value) { chk(await sb.from('settings').upsert({ key, value })); },
     async rpc(name, params) { return chk(await sb.rpc(name, params)); },
+    // Supabase віддає не більше 1000 рядків за раз — для довгих списків читаємо частинами
+    async rpcAll(name, params) {
+      const out = [];
+      for (let from = 0; ; from += 1000) {
+        const part = chk(await sb.rpc(name, params).range(from, from + 999)) || [];
+        out.push(...part);
+        if (part.length < 1000) return out;
+      }
+    },
     async list(table, opts = {}) {
+      const build = () => {
       let q = sb.from(table).select('*');
       for (const [k, v] of Object.entries(opts.eq || {})) q = q.eq(k, v);
       if ((table === 'expenses' || table === 'payouts') && opts.from) q = q.lte('date', opts.to).gte('date', addDays(opts.from, -400));
       const [col, asc] = ORDER[table] || ['id', true];
       q = q.order(col, { ascending: asc });
       if (table === 'expenses' || table === 'payouts') q = q.order('id', { ascending: false });
-      if (table === 'sync_log') q = q.limit(15);
-      let rows = chk(await q);
+      return q;
+      };
+      let rows;
+      if (table === 'sync_log') rows = chk(await build().limit(15));
+      else { rows = []; for (let from = 0; ; from += 1000) { const part = chk(await build().range(from, from + 999)) || []; rows.push(...part); if (part.length < 1000) break; } }
       if ((table === 'expenses' || table === 'payouts') && opts.from) rows = rows.filter((e) => (e.date_to || e.date) >= opts.from);
       return rows;
     },
@@ -1797,7 +1811,7 @@ PAGES.expenses = async (seq) => {
 const PAYSYS = { applepay: 'Apple Pay', googlepay: 'Google Pay', card: 'Картка', privat24: 'Приват24', visacheckout: 'Visa Checkout', masterpass: 'Masterpass', btc: 'BTC' };
 async function renderWfp(seq) {
   let list = [];
-  try { list = await api.rpc('wfp_list', { p_from: S.from, p_to: S.to }); } catch { list = null; }
+  try { list = await api.rpcAll('wfp_list', { p_from: S.from, p_to: S.to }); } catch { list = null; }
   if (seq !== renderSeq || !$('#wfpBody')) return;
   if (list === null) { $('#wfpBody').innerHTML = '<div class="empty">Ще не налаштовано. Див. інструкцію: функція wayforpay-sync і ключі WayForPay у секретах Supabase.</div>'; return; }
   const ok = list.filter((x) => x.status === 'Approved');
@@ -2107,7 +2121,7 @@ PAGES.book = async (seq) => {
   $('#bkM').addEventListener('change', (e) => { S.bookMonth = e.target.value || nowM; render(); });
   $('#bkF').addEventListener('change', (e) => { S.bookFop = e.target.value; render(); });
   const [from, to, monthEnd] = monthRange(m);
-  const all = (await api.rpc('book_entries', { p_from: from, p_to: monthEnd })) || [];
+  const all = (await api.rpcAll('book_entries', { p_from: from, p_to: monthEnd })) || [];
   if (seq !== renderSeq) return;
   const rows = all.filter((r) => N(r.amount) > 0).map((r) => ({ ...r, day: String(r.day).slice(0, 10), amount: N(r.amount), fop: bookFopOf(r) }));
   const list = rows.filter((r) => sel === 'all' || (sel === 'none' ? r.fop == null : String(r.fop) === String(sel)));
@@ -2127,7 +2141,7 @@ PAGES.book = async (seq) => {
     ${BOOK_KINDS.map(([k, t]) => kpi(t, uah(sum(list, k)), `${int(list.filter((r) => r.kind === k).length)} надходжень`)).join('')}
   </div>
   ${sel === 'all' && unassigned.length ? `<div class="hint warn" style="margin-bottom:14px">Не розподілено по ФОП: <b>${uah2(sum(unassigned))}</b> (${int(unassigned.length)}). Найчастіше це заявки ще без ТТН — ФОП-відправник з'явиться після створення накладної. ${S.settings.wfp_fop == null && unassigned.some((r) => r.kind === 'wfp') ? 'Для WayForPay вкажіть ФОП у «ФОП і податки».' : ''}</div>` : ''}
-  ${checks.length ? `<div class="hint warn" style="margin-bottom:14px"><b>Перевірте ${int(checks.length)} заявк${checks.length === 1 ? 'у' : 'и'}</b>: у коментарі згадано оплату на картку або «без чека» — можливо, це не дохід ФОП.<div style="margin-top:6px">${checks.slice(0, 10).map((r) => `<div class="small">#${esc(r.order_id)} · ${fdate(r.day)} · ${uah2(r.amount)} · ${esc(String(r.comment || '').slice(0, 90))}</div>`).join('')}</div></div>` : ''}
+  ${checks.length ? `<div class="hint warn" style="margin-bottom:14px"><b>Перевірте ${int(checks.length)} заявк${checks.length === 1 ? 'у' : 'и'}</b>: у коментарі згадано оплату на картку чи «без чека», або передоплата «ПП» не сходиться з післяплатою в ТТН (можливо, суму зараховано двічі).<div style="margin-top:6px">${checks.slice(0, 10).map((r) => `<div class="small">#${esc(r.order_id)} · ${fdate(r.day)} · ${uah2(r.amount)} · ${esc(String(r.comment || '').slice(0, 90))}</div>`).join('')}</div></div>` : ''}
   <section class="card"><div class="card-h"><div><h2 class="card-t">Книга обліку по днях</h2><div class="card-s">Повні суми, які оплатив покупець. Натисніть на день, щоб побачити заявки.</div></div><button class="btn sm" id="bkCsv">${icon('dl')}Excel (CSV)</button></div>
     <div class="tw"><table class="t" id="bkT"><thead><tr><th>Дата</th>${BOOK_KINDS.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Разом за день</th><th class="n">Наростом</th></tr></thead>
     <tbody>${(() => { let run = 0; return dayKeys.map((d) => { const x = days[d]; run += x.total; return `<tr class="bk-day" data-day="${d}" style="cursor:pointer"><td><b>${fdate(d)}</b> <span class="muted small">${['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'][P(d).getUTCDay()]}</span></td>${BOOK_KINDS.map(([k]) => `<td class="n">${x[k] ? uah2(x[k]) : '<span class="muted">—</span>'}</td>`).join('')}<td class="n col-net"><b>${uah2(x.total)}</b></td><td class="n muted">${uah2(run)}</td></tr>${x.items.sort((a, b) => a.kind.localeCompare(b.kind)).map(itemRow).join('').replace(/class="bk-item"/g, `class="bk-item" data-of="${d}" hidden`)}`; }).join(''); })() || '<tr><td colspan="7" class="empty">За цей місяць надходжень немає</td></tr>'}</tbody>

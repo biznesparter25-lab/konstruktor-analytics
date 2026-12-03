@@ -574,6 +574,13 @@ $$;
 -- Отримані гроші за період:
 --   kind = 'cod' — виплачені замовлення (статус «успіх»), за датою продажу, мінус передоплата WayForPay, — на ФОП-відправника;
 --   kind = 'wfp' — успішні оплати WayForPay (повернені WayForPay позначає іншим статусом), за датою платежу (sender = null).
+-- Стабільний порядок, щоб дашборд міг читати довгий список частинами по 1000 рядків
+create or replace function book_entries(p_from date, p_to date)
+returns table (day date, kind text, sender text, order_id bigint, amount numeric, sajt int, comment text, flag text)
+language sql stable as $$
+  select * from book_entries_raw(p_from, p_to) b order by b.day, b.kind, b.order_id nulls last, b.amount
+$$;
+
 create or replace function fop_income(p_from date, p_to date)
 returns table (sender text, kind text, amount numeric, cnt int)
 language sql stable as $$
@@ -614,7 +621,7 @@ create or replace function prepay_amount(o orders) returns numeric language sql 
     0)
 $$;
 
-create or replace function book_entries(p_from date, p_to date)
+create or replace function book_entries_raw(p_from date, p_to date)
 returns table (day date, kind text, sender text, order_id bigint, amount numeric, sajt int, comment text, flag text)
 language sql stable as $$
   select (w.tx_time at time zone 'Europe/Kyiv')::date, 'wfp', null::text, w.order_id, w.amount, o.sajt, o.comment,
